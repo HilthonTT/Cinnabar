@@ -204,7 +204,17 @@ internal sealed class ReplicationClient(
                 string offset = ProcessedOffset.ToString(CultureInfo.InvariantCulture);
                 await stream.WriteAsync(RespEncoder.Command("REPLCONF", "ACK", offset), cancellationToken);
             }
-            else if (!command.Name.Equals("PING", StringComparison.OrdinalIgnoreCase))
+            else if (!dispatcher.Value.IsReplicatedWrite(command.Name))
+            {
+                // PING keep-alives are expected. Anything else that is not a plain write is
+                // never part of the data stream, and applying it could break the link:
+                // SUBSCRIBE would put it in subscribed mode, BLPOP ... 0 would stall it.
+                if (!command.Name.Equals("PING", StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.LogWarning("Ignored non-write command '{Command}' in the replication stream.", command.Name);
+                }
+            }
+            else
             {
                 Reply reply = await dispatcher.Value.DispatchAsync(command, link, cancellationToken);
                 if (reply.IsError)
@@ -218,6 +228,9 @@ internal sealed class ReplicationClient(
         metrics.ReplicationOffset.Set(newOffset);
     }
 
+    // "$" plus the digits of int.MaxValue, with room to spare.
+    private const int MaxRdbHeaderLength = 32;
+
     /// <summary>Reads <c>$&lt;length&gt;\r\n&lt;bytes&gt;</c> (no trailing CRLF).</summary>
     private static async Task<byte[]> ReadRdbPayloadAsync(PipeReader reader, CancellationToken cancellationToken)
     {
@@ -227,7 +240,13 @@ internal sealed class ReplicationClient(
             ReadOnlySequence<byte> buffer = result.Buffer;
             var sequence = new SequenceReader<byte>(buffer);
 
-            if (sequence.TryReadTo(out ReadOnlySequence<byte> header, "\r\n"u8, advancePastDelimiter: true))
+            bool hasHeader = sequence.TryReadTo(out ReadOnlySequence<byte> header, "\r\n"u8, advancePastDelimiter: true);
+            if (hasHeader ? header.Length > MaxRdbHeaderLength : buffer.Length > MaxRdbHeaderLength)
+            {
+                throw new IOException("Master sent an over-long RDB bulk header.");
+            }
+
+            if (hasHeader)
             {
                 string headerText = Encoding.ASCII.GetString(header.ToArray());
                 if (!headerText.StartsWith('$') ||

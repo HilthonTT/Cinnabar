@@ -22,6 +22,19 @@ public sealed record RespReaderOptions
     };
 
     /// <summary>
+    /// Like <see cref="Server"/>, but with the tight limits Redis applies before a client has
+    /// authenticated (at most 10 array elements and 16 KB per bulk string), so an
+    /// unauthenticated peer cannot make the server buffer hundreds of megabytes.
+    /// </summary>
+    public static readonly RespReaderOptions ServerUnauthenticated = Server with
+    {
+        MaxArrayLength = 10,
+        MaxBulkLength = 16 * 1024,
+        MaxLineLength = 16 * 1024,
+        MaxDepth = 1,
+    };
+
+    /// <summary>
     /// Like <see cref="Default"/>, but decodes strings byte-for-byte (see <see cref="TextEncoding"/>).
     /// </summary>
     public static readonly RespReaderOptions ByteExact = new() { TextEncoding = Encoding.Latin1 };

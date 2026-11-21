@@ -111,11 +111,23 @@ public sealed class ReplicationMasterTests : DispatcherTestBase
     public async Task Acknowledge_only_moves_forward()
     {
         ClientSession session = await ConnectReplica();
+        Master.Propagate(new Command("SET", "k", new string('x', 200)));
 
         Master.Acknowledge(session, 100);
         Master.Acknowledge(session, 50);
 
         Master.Replicas.Single().AckOffset.Should().Be(100);
+    }
+
+    [Fact]
+    public async Task Acknowledge_beyond_the_master_offset_is_clamped()
+    {
+        ClientSession session = await ConnectReplica();
+        long offset = Master.Propagate(new Command("SET", "k", "v"));
+
+        Master.Acknowledge(session, long.MaxValue);
+
+        Master.Replicas.Single().AckOffset.Should().Be(offset);
     }
 
     [Fact]

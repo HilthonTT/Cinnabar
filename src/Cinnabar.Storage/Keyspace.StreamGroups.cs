@@ -312,6 +312,14 @@ public sealed partial class Keyspace
             long now = NowMs;
             long deliveryTime = options.TimeMilliseconds ?? now - (options.IdleMilliseconds ?? 0);
 
+            // Like Redis: a delivery time before the epoch or in the future becomes "now". An
+            // extreme IDLE/TIME would otherwise make later idle-time arithmetic overflow, and
+            // replicas (which clamp) would disagree with the master.
+            if (deliveryTime < 0 || deliveryTime > now)
+            {
+                deliveryTime = now;
+            }
+
             if (options.LastId is { } lastId && lastId.CompareTo(consumerGroup.LastDeliveredId) > 0)
             {
                 consumerGroup.LastDeliveredId = lastId;

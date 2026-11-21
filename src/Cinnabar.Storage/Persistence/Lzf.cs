@@ -6,10 +6,21 @@ namespace Cinnabar.Storage.Persistence;
 /// </summary>
 internal static class Lzf
 {
+    // The longest back reference is 3 input bytes producing 7 + 255 + 2 = 264 output bytes.
+    private const int MaxExpansion = 264 / 3;
+
     /// <summary>Decompresses <paramref name="input"/> into exactly <paramref name="outputLength"/> bytes.</summary>
     /// <exception cref="InvalidDataException">The data is corrupt.</exception>
     public static byte[] Decompress(ReadOnlySpan<byte> input, int outputLength)
     {
+        // The length comes from the (untrusted) file. Check it against the most LZF can expand
+        // its input before allocating, so a few bytes cannot demand a 2 GB buffer.
+        if (outputLength < 0 || outputLength > (long)input.Length * MaxExpansion)
+        {
+            throw new InvalidDataException(
+                $"Corrupt LZF data: {input.Length} compressed byte(s) cannot expand to {outputLength}.");
+        }
+
         var output = new byte[outputLength];
         int ip = 0;
         int op = 0;

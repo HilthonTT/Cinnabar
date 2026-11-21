@@ -160,6 +160,28 @@ public sealed class IpGuardTests
     }
 
     [Fact]
+    public void Entries_of_disconnected_ips_are_swept_when_the_table_grows()
+    {
+        IpGuard guard = Create(s =>
+        {
+            s.MaxConnections = int.MaxValue;
+            s.MaxConnectionsPerIp = 1;
+        });
+        guard.TryAcceptConnection("10.0.0.1").Should().BeNull(); // stays connected
+
+        for (int i = 0; i < IpGuard.SweepThreshold + 10; i++)
+        {
+            string ip = $"fd00::{i:x}";
+            guard.TryAcceptConnection(ip).Should().BeNull();
+            guard.ReleaseConnection(ip);
+        }
+
+        guard.TrackedAddresses.Should().BeLessThan(IpGuard.SweepThreshold, "idle entries are dropped");
+        guard.TryAcceptConnection("10.0.0.1").Should().NotBeNull("a connected IP keeps its entry and its count");
+        guard.TotalConnections.Should().Be(1);
+    }
+
+    [Fact]
     public void Burst_below_one_is_treated_as_one()
     {
         IpGuard guard = Create(s =>

@@ -246,7 +246,7 @@ public class RdbRoundTripTests
 
             result.WrittenKeys.Should().Be(1);
             File.Exists(path).Should().BeTrue();
-            File.Exists(path + ".tmp").Should().BeFalse("the temporary file is renamed into place");
+            Directory.GetFiles(Path.GetDirectoryName(Path.GetFullPath(path))!, "*.tmp").Should().BeEmpty("the temporary file is renamed into place");
             Directory.GetFiles(Path.GetDirectoryName(path)!).Should().ContainSingle();
 
             RdbSnapshot snapshot = await RdbReader.ReadFileAsync(path);

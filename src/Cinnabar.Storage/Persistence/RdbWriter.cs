@@ -35,10 +35,25 @@ public static class RdbWriter
             Directory.CreateDirectory(directory);
         }
 
-        string temp = path + ".tmp";
+        // A fresh, unpredictable name opened with CreateNew: an existing file or symlink planted
+        // at the temp path cannot redirect the write. On Unix the snapshot is readable by the
+        // server's user only, since it holds all the data.
+        string temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            Options = FileOptions.Asynchronous,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
         try
         {
-            await using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            await using (var stream = new FileStream(temp, options))
             {
                 await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
 

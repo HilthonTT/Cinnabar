@@ -10,6 +10,9 @@ namespace Cinnabar.Server.Commands.Sets;
 [Command("SRANDMEMBER", MinArgs = 1, MaxArgs = 2, Group = "set", Syntax = "key [count]")]
 internal sealed class SRandMemberHandler(Keyspace keyspace) : ICommandHandler
 {
+    /// <summary>Largest |count| accepted for a negative (repeating) count.</summary>
+    internal const long MaxRepeatedCount = 10_000_000;
+
     public ValueTask<Reply> ExecuteAsync(Command command, ClientSession session, CancellationToken cancellationToken)
     {
         if (command.Count == 1)
@@ -18,8 +21,10 @@ internal sealed class SRandMemberHandler(Keyspace keyspace) : ICommandHandler
             return ValueTask.FromResult(Reply.BulkString(one.Count > 0 ? one[0] : null));
         }
 
+        // A negative count returns |count| members whatever the set's size, so without a cap
+        // one tiny set lets a client demand a reply of billions of entries (CVE-2023-25155).
         long count = Arguments.ParseLong(command[1]);
-        if (count < -int.MaxValue)
+        if (count < -MaxRepeatedCount)
         {
             throw new StorageException("ERR value is out of range");
         }

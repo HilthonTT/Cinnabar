@@ -5,6 +5,8 @@ namespace Cinnabar.Samples.WebApi.Endpoints;
 
 public static class ListEndpoints
 {
+    private const double MaxBlockSeconds = 30;
+
     public static RouteGroupBuilder MapListEndpoints(this RouteGroupBuilder group)
     {
         group.MapPost("/lpush", async (ListPushRequest request, RedisClient redis) =>
@@ -44,7 +46,10 @@ public static class ListEndpoints
 
         group.MapPost("/blpop", async (BLPopRequest request, RedisClient redis, CancellationToken ct) =>
         {
-            var result = await redis.BLPopAsync(request.Key, request.TimeoutSeconds, ct);
+            // Each waiting request holds a pooled connection; an unbounded (or 0 = forever)
+            // timeout would let a handful of requests take every connection.
+            double timeout = Math.Clamp(request.TimeoutSeconds, 0.1, MaxBlockSeconds);
+            var result = await redis.BLPopAsync(request.Key, timeout, ct);
 
             return result.HasValue
                 ? Results.Ok(RedisResponse<object>.Ok(new { result.Value.Key, result.Value.Value }))

@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Cinnabar.Server.Configuration;
 using Cinnabar.Server.Hosting;
@@ -38,7 +39,7 @@ try
     await server.RunAsync(shutdown.Token);
     return 0;
 }
-catch (Exception e) when (e is InvalidDataException or System.Net.Sockets.SocketException or ArgumentException)
+catch (Exception e) when (e is InvalidDataException or SocketException or ArgumentException)
 {
     Console.Error.WriteLine($"Fatal: {e.Message}");
     return 1;

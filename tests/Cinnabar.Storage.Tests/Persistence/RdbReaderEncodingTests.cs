@@ -88,6 +88,38 @@ public class RdbReaderEncodingTests
     }
 
     [Fact]
+    public void Lzf_with_impossible_uncompressed_length_is_rejected_before_allocating()
+    {
+        // 1 compressed byte claiming 0x7FFFFFFF uncompressed bytes (32-bit length 0x80 prefix).
+        Func<object> act = () => ReadEncodedValue(0xC3, 1, 0x80, 0x7F, 0xFF, 0xFF, 0xFF, 0x00);
+
+        act.Should().Throw<InvalidDataException>().WithMessage("*cannot expand*");
+    }
+
+    [Fact]
+    public void Huge_string_length_is_corruption_not_a_crash()
+    {
+        // A 64-bit length (0x81) larger than int.MaxValue.
+        byte[] bytes = new RdbBytes().SelectDb(0).Raw(0x00).Str("k")
+            .Raw(0x81, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00).EndWithZeroChecksum();
+
+        Action act = () => RdbReader.Read(bytes);
+
+        act.Should().Throw<InvalidDataException>();
+    }
+
+    [Fact]
+    public void String_length_near_int_max_is_truncation_not_overflow()
+    {
+        byte[] bytes = new RdbBytes().SelectDb(0).Raw(0x00).Str("k")
+            .Raw(0x80, 0x7F, 0xFF, 0xFF, 0xFF).EndWithZeroChecksum();
+
+        Action act = () => RdbReader.Read(bytes);
+
+        act.Should().Throw<InvalidDataException>();
+    }
+
+    [Fact]
     public void Unknown_string_encoding_is_invalid()
     {
         Action act = () => ReadEncodedValue(0xC4, 0x00);

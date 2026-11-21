@@ -118,7 +118,8 @@ public sealed partial class Keyspace
             }
 
             bool fromTail = count < 0;
-            long limit = count == 0 ? long.MaxValue : Math.Abs(count);
+            // Math.Abs(long.MinValue) overflows; that count means "all of them" anyway.
+            long limit = count is 0 or long.MinValue ? long.MaxValue : Math.Abs(count);
             long removed = 0;
 
             LinkedListNode<string>? node = fromTail ? list.Last : list.First;

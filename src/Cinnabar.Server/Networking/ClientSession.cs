@@ -20,6 +20,18 @@ namespace Cinnabar.Server.Networking;
 /// </remarks>
 internal sealed class ClientSession : IAsyncDisposable
 {
+    /// <summary>
+    /// Most pub/sub bytes that may wait for a subscriber that is not reading, like Redis's
+    /// <c>client-output-buffer-limit pubsub 32mb</c>. A subscriber past it is disconnected.
+    /// </summary>
+    public const long MaxPendingPushBytes = 32L * 1024 * 1024;
+
+    /// <summary>Most commands one MULTI may queue.</summary>
+    public const int MaxQueuedCommands = 100_000;
+
+    /// <summary>Most bytes of arguments one MULTI may queue.</summary>
+    public const long MaxQueuedBytes = 512L * 1024 * 1024;
+
     private static long s_nextId;
 
     private readonly Socket? _socket;
@@ -29,6 +41,8 @@ internal sealed class ClientSession : IAsyncDisposable
     private readonly List<Command> _queuedCommands = [];
     private Channel<Outgoing>? _pushChannel;
     private Task? _pushLoop;
+    private long _pendingPushBytes;
+    private long _queuedBytes;
     private int _disposed;
 
     /// <summary>Creates a session for an accepted socket.</summary>
@@ -88,16 +102,35 @@ internal sealed class ClientSession : IAsyncDisposable
         InTransaction = true;
         TransactionFailed = false;
         _queuedCommands.Clear();
+        _queuedBytes = 0;
     }
 
-    /// <summary>Queues a command for EXEC.</summary>
-    public void Enqueue(Command command) => _queuedCommands.Add(command);
+    /// <summary>
+    /// Queues a command for EXEC.
+    /// </summary>
+    /// <returns>
+    /// <see langword="false"/>, queueing nothing, when the transaction would exceed
+    /// <see cref="MaxQueuedCommands"/> or <see cref="MaxQueuedBytes"/>.
+    /// </returns>
+    public bool TryEnqueue(Command command)
+    {
+        long size = command.Name.Length + command.Arguments.Sum(a => (long)a.Length);
+        if (_queuedCommands.Count >= MaxQueuedCommands || _queuedBytes + size > MaxQueuedBytes)
+        {
+            return false;
+        }
+
+        _queuedCommands.Add(command);
+        _queuedBytes += size;
+        return true;
+    }
 
     /// <summary>Ends the transaction and returns the queued commands.</summary>
     public IReadOnlyList<Command> EndTransaction()
     {
         Command[] commands = [.. _queuedCommands];
         _queuedCommands.Clear();
+        _queuedBytes = 0;
         InTransaction = false;
         TransactionFailed = false;
         return commands;
@@ -137,10 +170,22 @@ internal sealed class ClientSession : IAsyncDisposable
     /// writes queued pushes to the socket in order.
     /// </summary>
     /// <returns><see langword="false"/> if the session is closed.</returns>
+    /// <remarks>
+    /// A subscriber that stops reading would otherwise make the server hold every message
+    /// published to it; once more than <see cref="MaxPendingPushBytes"/> are waiting, the
+    /// session is closed instead.
+    /// </remarks>
     public bool TryPush(byte[] payload)
     {
         if (_socket is null || Volatile.Read(ref _disposed) != 0)
         {
+            return false;
+        }
+
+        if (Interlocked.Add(ref _pendingPushBytes, payload.Length) > MaxPendingPushBytes)
+        {
+            Interlocked.Add(ref _pendingPushBytes, -payload.Length);
+            Close();
             return false;
         }
 
@@ -152,7 +197,35 @@ internal sealed class ClientSession : IAsyncDisposable
                 _pushLoop = Task.Run(() => PushLoopAsync(_pushChannel.Reader));
             }
 
-            return _pushChannel.Writer.TryWrite(new Outgoing(payload, Sent: null));
+            if (_pushChannel.Writer.TryWrite(new Outgoing(payload, Sent: null)))
+            {
+                return true;
+            }
+
+            Interlocked.Add(ref _pendingPushBytes, -payload.Length);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Asks the connection to close, without waiting. Used to drop a client whose output
+    /// buffer grew past its limit; the connection loop then ends and disposes the session.
+    /// </summary>
+    public void Close()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            // Callbacks run on the thread pool, not on the caller (often a publisher holding a lock).
+            _ = _closed.CancelAsync();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposed concurrently.
         }
     }
 
@@ -196,6 +269,7 @@ internal sealed class ClientSession : IAsyncDisposable
                 // as a command reply by a client that has left subscribed mode.
                 if (item.Sent is null && !InSubscribedMode)
                 {
+                    Interlocked.Add(ref _pendingPushBytes, -item.Payload.Length);
                     continue;
                 }
 
@@ -208,6 +282,13 @@ internal sealed class ClientSession : IAsyncDisposable
                 {
                     item.Sent?.TrySetException(e);
                     throw;
+                }
+                finally
+                {
+                    if (item.Sent is null)
+                    {
+                        Interlocked.Add(ref _pendingPushBytes, -item.Payload.Length);
+                    }
                 }
             }
         }

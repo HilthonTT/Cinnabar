@@ -14,7 +14,7 @@ namespace Cinnabar.Server.Commands.Replication;
 /// snapshot taken mid-EXEC is completed by the transaction's remaining writes, which follow
 /// in the command stream.
 /// </remarks>
-[Command("PSYNC", MinArgs = 2, MaxArgs = 2, Flags = CommandFlags.NoGate, Group = "replication", Syntax = "replicationid offset")]
+[Command("PSYNC", MinArgs = 2, MaxArgs = 2, Flags = CommandFlags.NoGate | CommandFlags.NoMulti, Group = "replication", Syntax = "replicationid offset")]
 internal sealed class PSyncHandler(ReplicationMaster master, ServerSettings settings) : ICommandHandler
 {
     public async ValueTask<Reply> ExecuteAsync(Command command, ClientSession session, CancellationToken cancellationToken)

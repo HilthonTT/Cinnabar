@@ -24,7 +24,13 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
 {
     private readonly ConcurrentDictionary<long, ConnectedReplica> _replicas = new();
     private readonly Lock _propagateLock = new();
+
+    // Each full sync snapshots and serialises the whole keyspace; bound how many run at once.
+    private readonly SemaphoreSlim _fullSyncs = new(MaxConcurrentFullSyncs, MaxConcurrentFullSyncs);
     private long _offset;
+
+    /// <summary>Most full resynchronisations (PSYNC) that may build snapshots at the same time.</summary>
+    public const int MaxConcurrentFullSyncs = 4;
 
     /// <summary>Random 40-character ID of this master's replication history.</summary>
     public string ReplicationId { get; } = RandomNumberGenerator.GetHexString(40, lowercase: true);
@@ -65,6 +71,19 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
     /// snapshot, then streams every later write.
     /// </summary>
     public async Task StartFullSyncAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        await _fullSyncs.WaitAsync(cancellationToken);
+        try
+        {
+            await FullSyncAsync(session, cancellationToken);
+        }
+        finally
+        {
+            _fullSyncs.Release();
+        }
+    }
+
+    private async Task FullSyncAsync(ClientSession session, CancellationToken cancellationToken)
     {
         (IReadOnlyList<KeySnapshot> keys, long offset, ConnectedReplica replica) = await Barrier.RunExclusiveAsync(
             () =>
@@ -116,9 +135,11 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
     /// <summary>Records <c>REPLCONF ACK &lt;offset&gt;</c> from a replica.</summary>
     public void Acknowledge(ClientSession session, long offset)
     {
+        // An offset beyond what was ever sent is a lie (or a bug); clamping it stops a peer
+        // from making WAIT count it as caught up on writes it has not received.
         if (_replicas.TryGetValue(session.Id, out ConnectedReplica? replica))
         {
-            replica.Acknowledge(offset);
+            replica.Acknowledge(Math.Min(offset, Offset));
         }
     }
 

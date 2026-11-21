@@ -65,6 +65,15 @@ internal sealed class CommandDispatcher
     /// <summary>Every registered command, for <c>COMMAND</c> and documentation.</summary>
     public IEnumerable<CommandAttribute> Commands => _commands.Values.Select(c => c.Spec).OrderBy(s => s.Name);
 
+    /// <summary>
+    /// Whether a replica should apply <paramref name="name"/> when it arrives in its master's
+    /// replication stream: only non-blocking writes. Anything else (SUBSCRIBE, BLPOP, SAVE, ...)
+    /// could stall the stream or change the link's state, so a replica ignores it.
+    /// </summary>
+    public bool IsReplicatedWrite(string name) =>
+        _commands.TryGetValue(name, out RegisteredCommand? registered) &&
+        (registered.Spec.Flags & (CommandFlags.Write | CommandFlags.Blocking)) == CommandFlags.Write;
+
     /// <summary>Validates and runs <paramref name="command"/>.</summary>
     public async ValueTask<Reply> DispatchAsync(Command command, ClientSession session, CancellationToken cancellationToken)
     {
@@ -101,7 +110,16 @@ internal sealed class CommandDispatcher
 
         if (session.InTransaction && !spec.Flags.HasFlag(CommandFlags.Transaction))
         {
-            session.Enqueue(command);
+            if (spec.Flags.HasFlag(CommandFlags.NoMulti))
+            {
+                return Reject(session, Reply.Error($"ERR Command '{command.Name.ToLowerInvariant()}' is not allowed inside a transaction"));
+            }
+
+            if (!session.TryEnqueue(command))
+            {
+                return Reject(session, Reply.Error("ERR Transaction is too large; too many or too large commands queued"));
+            }
+
             return Reply.Queued;
         }
 
@@ -189,6 +207,24 @@ internal sealed class CommandDispatcher
             {
                 barrier = await _master.Barrier.EnterSharedAsync(cancellationToken);
             }
+            else if (IsBlockingWrite(spec) && !_settings.Replication.IsReplica)
+            {
+                // Blocking writes (XREADGROUP creates consumers and pending entries) propagate
+                // their own effect, so they don't hold the barrier while they run. They must
+                // still respect maxmemory: check it now, under the barrier only briefly.
+                bool allowed;
+                using (await _master.Barrier.EnterSharedAsync(cancellationToken))
+                {
+                    allowed = EnforceMemoryLimit(spec, session);
+                }
+
+                if (!allowed)
+                {
+                    reply = Reply.Error("OOM command not allowed when used memory > 'maxmemory'.");
+                    _metrics.RecordCommand(spec.Name, Stopwatch.GetElapsedTime(started), success: false);
+                    return reply;
+                }
+            }
 
             // Replicas leave eviction to their master, which replicates it as DEL.
             reply = propagates && !EnforceMemoryLimit(spec, session)
@@ -260,10 +296,14 @@ internal sealed class CommandDispatcher
         }
         catch (Exception e)
         {
+            // Details (paths, runtime messages) go to the log, not to the client.
             _logger.LogError(e, "Command {Command} failed.", command.Name);
-            return Reply.Error($"ERR {e.Message}");
+            return Reply.Error("ERR internal error while running the command; see the server log");
         }
     }
+
+    private static bool IsBlockingWrite(CommandAttribute spec) =>
+        (spec.Flags & (CommandFlags.Write | CommandFlags.Blocking)) == (CommandFlags.Write | CommandFlags.Blocking);
 
     /// <summary>Inside MULTI, a rejected command makes EXEC abort.</summary>
     private static Reply Reject(ClientSession session, Reply error)

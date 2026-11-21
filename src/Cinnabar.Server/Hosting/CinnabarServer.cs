@@ -115,7 +115,19 @@ public sealed class CinnabarServer : IAsyncDisposable
             ? $"replica of {settings.Replication.MasterHost}:{settings.Replication.MasterPort}"
             : "master";
         _logger.LogInformation("Cinnabar {Version} ready on port {Port} as {Role}.", state.Version, state.Port, role);
+
+        if (!settings.Security.RequiresAuthentication && !IsLoopback(settings.Network.BindAddress))
+        {
+            _logger.LogWarning(
+                "No password is set (--requirepass) and the server listens on {Bind}: anyone who can reach port {Port} can read and change all data.",
+                settings.Network.BindAddress,
+                state.Port);
+        }
     }
+
+    private static bool IsLoopback(string bindAddress) =>
+        bindAddress.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+        (System.Net.IPAddress.TryParse(bindAddress, out System.Net.IPAddress? address) && System.Net.IPAddress.IsLoopback(address));
 
     /// <summary>Starts, then runs until <paramref name="cancellationToken"/> is cancelled, then stops.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -194,9 +206,12 @@ public sealed class CinnabarServer : IAsyncDisposable
 
         try
         {
-            _metricServer = new MetricServer(port: port);
+            // Listen where the data port listens, not on every interface regardless of --bind.
+            string bind = settings.Network.BindAddress;
+            string hostname = bind is "0.0.0.0" or "::" or "*" or "+" ? "+" : bind;
+            _metricServer = new MetricServer(hostname: hostname, port: port);
             _metricServer.Start();
-            _logger.LogInformation("Prometheus metrics on http://localhost:{Port}/metrics.", port);
+            _logger.LogInformation("Prometheus metrics on http://{Host}:{Port}/metrics.", hostname == "+" ? "localhost" : hostname, port);
         }
         catch (Exception e)
         {

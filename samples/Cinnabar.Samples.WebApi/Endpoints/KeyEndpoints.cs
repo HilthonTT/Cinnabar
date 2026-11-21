@@ -25,15 +25,6 @@ public static class KeyEndpoints
         .WithSummary("KEYS pattern — return keys matching a glob pattern")
         .WithTags(Tags.Keys);
 
-        group.MapGet("/config/{parameter}", async (string parameter, RedisClient redis) =>
-        {
-            var values = await redis.ConfigGetAsync(parameter);
-            return Results.Ok(RedisResponse<List<string?>>.Ok(values));
-        })
-        .WithName("ConfigGet")
-        .WithSummary("CONFIG GET parameter — return server configuration value")
-        .WithTags(Tags.Keys);
-
         return group;
     }
 }

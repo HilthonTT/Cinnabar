@@ -11,6 +11,16 @@ namespace Cinnabar.Server.Replication;
 /// </summary>
 internal sealed class ConnectedReplica(ClientSession session, long startOffset, ILogger logger)
 {
+    /// <summary>
+    /// Most bytes that may wait for a replica that is not reading, like Redis's
+    /// <c>client-output-buffer-limit replica 256mb</c>. A replica past it is disconnected
+    /// (it reconnects and resynchronises), so a peer that sends PSYNC and never reads cannot
+    /// make the master keep every write in memory.
+    /// </summary>
+    public const long MaxPendingBytes = 256L * 1024 * 1024;
+
+    private long _pendingBytes;
+
     private readonly Channel<byte[]> _queue =
         Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
 
@@ -43,8 +53,25 @@ internal sealed class ConnectedReplica(ClientSession session, long startOffset, 
         while (Interlocked.CompareExchange(ref _ackOffset, offset, current) != current);
     }
 
-    /// <summary>Queues encoded commands for this replica.</summary>
-    public void Enqueue(byte[] payload) => _queue.Writer.TryWrite(payload);
+    /// <summary>Queues encoded commands for this replica, or drops the replica if it is too far behind.</summary>
+    public void Enqueue(byte[] payload)
+    {
+        if (Interlocked.Add(ref _pendingBytes, payload.Length) > MaxPendingBytes)
+        {
+            if (_queue.Writer.TryComplete())
+            {
+                logger.LogWarning(
+                    "Replica {SessionId} is more than {Limit} bytes behind; disconnecting it.",
+                    Session.Id,
+                    MaxPendingBytes);
+                Session.Close();
+            }
+
+            return;
+        }
+
+        _queue.Writer.TryWrite(payload);
+    }
 
     /// <summary>Starts sending queued commands. Call after the snapshot has been sent.</summary>
     public void Start() => _sendLoop ??= Task.Run(SendLoopAsync);
@@ -59,6 +86,7 @@ internal sealed class ConnectedReplica(ClientSession session, long startOffset, 
             await foreach (byte[] payload in _queue.Reader.ReadAllAsync(Session.Closed))
             {
                 await Session.SendAsync(payload, Session.Closed);
+                Interlocked.Add(ref _pendingBytes, -payload.Length);
             }
         }
         catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException)

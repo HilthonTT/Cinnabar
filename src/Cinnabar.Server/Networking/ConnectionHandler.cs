@@ -34,7 +34,10 @@ internal sealed class ConnectionHandler(
                 RespValue? value;
                 try
                 {
-                    value = await RespReader.ReadAsync(reader, RespReaderOptions.Server, token);
+                    RespReaderOptions options = session.IsAuthenticated
+                        ? RespReaderOptions.Server
+                        : RespReaderOptions.ServerUnauthenticated;
+                    value = await RespReader.ReadAsync(reader, options, token);
                 }
                 catch (RespProtocolException e)
                 {
@@ -61,8 +64,10 @@ internal sealed class ConnectionHandler(
                 }
 
                 // A replica's REPLCONF ACKs are not client traffic, and an error reply written to
-                // its connection would land in its replication stream.
-                if (!session.IsReplica && !ipGuard.TryConsumeCommand(session.RemoteAddress))
+                // its connection would land in its replication stream. Only REPLCONF is exempt:
+                // anything else a replica connection sends is limited like any client's.
+                bool replicaAck = session.IsReplica && command.Name.Equals("REPLCONF", StringComparison.OrdinalIgnoreCase);
+                if (!replicaAck && !ipGuard.TryConsumeCommand(session.RemoteAddress))
                 {
                     metrics.RateLimitedTotal.Inc();
                     await session.SendReplyAsync(RespEncoder.Error("ERR max number of commands per second exceeded"), token);

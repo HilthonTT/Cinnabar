@@ -5,8 +5,8 @@ services:
       context: .
       dockerfile: src/Cinnabar.Server/Dockerfile
     ports:
-      - "6379:6379"   # RESP
-      - "9090:9090"   # Prometheus metrics
+      - "127.0.0.1:6379:6379"   # RESP (localhost only: no password is set)
+      - "127.0.0.1:9090:9090"   # Prometheus metrics
     volumes:
       - cinnabar-data:/data
 

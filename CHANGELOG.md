@@ -71,6 +71,50 @@
   removed members, `HINCRBYFLOAT` → `HSET` with the result, and consumer-group deliveries →
   `XCLAIM ... TIME ... FORCE LASTID`.
 
+### Security
+
+- **Unauthenticated clients get tight input limits.** When `requirepass` is set, a client that
+  has not yet authenticated may send at most 10 arguments, 16 KB per argument and no nested
+  arrays, as in Redis. Anything larger is a protocol error and closes the connection. Before this
+  change, an unauthenticated peer could make the server buffer a 512 MB bulk string or a
+  1M-element array.
+- **Output buffer limits.** A pub/sub subscriber with more than 32 MB of unsent messages is
+  disconnected. A replica more than 256 MB behind is also disconnected; it reconnects and
+  resynchronises. Before this change, a peer that subscribed (or sent `PSYNC`) and then stopped
+  reading made the server keep everything in memory.
+- **MULTI queue limit.** A transaction may queue at most 100,000 commands and 512 MB of
+  arguments; past that the command is refused and `EXEC` aborts.
+- **PSYNC** is refused inside `MULTI`. Run by `EXEC`, it sent the whole snapshot while holding the
+  transaction gate, so a client that did not read stalled every other client. At most 4 full syncs
+  build snapshots at once.
+- **Replica connections are rate-limited.** Only their `REPLCONF` commands are exempt; before,
+  sending `PSYNC` exempted every later command on that connection.
+- **`REPLCONF ACK`** offsets are capped at the master's offset, so a fake replica cannot make
+  `WAIT` count writes it never received.
+- **Replicas apply only plain write commands** from the replication stream and ignore anything
+  else (`SUBSCRIBE`, blocking commands, admin commands). The RDB transfer header is length-limited.
+- **RDB loading** (startup files and full syncs) checks the LZF uncompressed length against the
+  maximum possible expansion before allocating. Before, about 10 bytes could demand a 2 GB buffer.
+  Oversized lengths and number-parsing failures are now reported as `InvalidDataException`
+  (corrupt file) instead of escaping as other exception types.
+- **`CONFIG GET` no longer reveals `requirepass` or `masterauth`**; a set password reads as
+  `<redacted>`.
+- **`SRANDMEMBER` with a negative count** is limited to 10,000,000 (compare CVE-2023-25155).
+  `LREM` with count `-9223372036854775808` no longer overflows. `XCLAIM` clamps `IDLE`/`TIME`
+  values that would put the delivery time before the epoch or in the future to now, as Redis does.
+- Blocking writes (`XREADGROUP`) now respect `maxmemory`.
+- Unexpected errors reply `ERR internal error ...`; the details go only to the server log.
+- The Prometheus endpoint listens on the `--bind` address instead of on every interface. The
+  server logs a warning at startup when it listens beyond loopback without a password.
+- Snapshots are written to a randomly named temporary file opened with `CreateNew`, readable only
+  by the server's user on Unix.
+- The per-IP connection and rate-limit table drops IPs without connections once it grows past
+  10,000 entries.
+- `docker-compose.yml` publishes the RESP and metrics ports on `127.0.0.1` only.
+- Sample web API: removed the `/redis/config/{parameter}` endpoint (it exposed `CONFIG GET` over
+  HTTP), capped `BLPOP` timeouts at 30 s so requests cannot hold every pooled connection, and
+  stopped returning connection-error details to HTTP clients.
+
 ### Breaking changes
 
 - `Cinnabar.Storage`: a stream's `KeySnapshot.Value` is now a `StreamSnapshot` (entries and

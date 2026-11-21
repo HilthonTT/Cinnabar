@@ -116,6 +116,24 @@ public class RespReaderLimitTests
     }
 
     [Theory]
+    [InlineData("*11\r\n")]
+    [InlineData("*1\r\n$16385\r\n")]
+    [InlineData("*1\r\n*1\r\n$1\r\nx\r\n")]
+    public void Unauthenticated_server_options_reject_large_or_nested_commands(string wire)
+    {
+        Parsing(wire, RespReaderOptions.ServerUnauthenticated).Should().Throw<RespProtocolException>();
+    }
+
+    [Fact]
+    public void Unauthenticated_server_options_accept_auth_and_inline_commands()
+    {
+        Resp.ParseSingle("*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n", RespReaderOptions.ServerUnauthenticated)
+            .AsArray().Should().HaveCount(2);
+        Resp.ParseSingle("AUTH secret\r\n", RespReaderOptions.ServerUnauthenticated)
+            .AsArray().Should().HaveCount(2);
+    }
+
+    [Theory]
     [InlineData(":abc\r\n")]
     [InlineData(":12a\r\n")]
     [InlineData(":\r\n")]

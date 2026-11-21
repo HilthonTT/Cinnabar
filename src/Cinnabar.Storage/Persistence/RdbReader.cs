@@ -42,6 +42,20 @@ public static class RdbReader
     /// <exception cref="NotSupportedException">The data uses a value type Cinnabar cannot load.</exception>
     public static RdbSnapshot Read(ReadOnlySpan<byte> data)
     {
+        try
+        {
+            return ReadCore(data);
+        }
+        catch (Exception e) when (e is OverflowException or FormatException or ArgumentException)
+        {
+            // Out-of-range lengths, unparsable numbers and the like: report them all as
+            // corruption, which callers handle, instead of letting them escape as crashes.
+            throw new InvalidDataException($"RDB data is corrupt: {e.Message}", e);
+        }
+    }
+
+    private static RdbSnapshot ReadCore(ReadOnlySpan<byte> data)
+    {
         var reader = new Cursor(data);
 
         int version = ReadHeader(ref reader);
@@ -301,7 +315,8 @@ public static class RdbReader
 
         public ReadOnlySpan<byte> ReadBytes(int count)
         {
-            if (count < 0 || Position + count > _data.Length)
+            // Written so that a huge count cannot overflow the comparison.
+            if (count < 0 || count > _data.Length - Position)
             {
                 throw new InvalidDataException("RDB file is truncated.");
             }

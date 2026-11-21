@@ -45,8 +45,10 @@ internal sealed class ConfigHandler(ServerSettings settings, ServerState state) 
         ["port"] = Arguments.Format(state.Port),
         ["dir"] = Path.GetFullPath(settings.Persistence.Directory),
         ["dbfilename"] = settings.Persistence.DbFileName,
-        ["requirepass"] = settings.Security.RequirePass ?? "",
-        ["masterauth"] = settings.Replication.MasterAuth ?? "",
+        // Secrets are never echoed: masterauth is another server's password, and any client
+        // that can run CONFIG GET here would learn it.
+        ["requirepass"] = Redact(settings.Security.RequirePass),
+        ["masterauth"] = Redact(settings.Replication.MasterAuth),
         ["replicaof"] = settings.Replication.IsReplica
             ? $"{settings.Replication.MasterHost} {settings.Replication.MasterPort}"
             : "",
@@ -60,4 +62,9 @@ internal sealed class ConfigHandler(ServerSettings settings, ServerState state) 
         ["appendonly"] = "no",
         ["databases"] = "1",
     };
+
+    private static string Redact(string? secret) => string.IsNullOrEmpty(secret) ? "" : RedactedValue;
+
+    /// <summary>What CONFIG GET shows for a password that is set.</summary>
+    internal const string RedactedValue = "<redacted>";
 }
