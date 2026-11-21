@@ -3,7 +3,7 @@
 # Run:                              docker run -p 6379:6379 -v cinnabar-data:/data cinnabar
 
 # Runtime base. Visual Studio's fast-mode debugging also starts from this stage.
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS base
+FROM mcr.microsoft.com/dotnet/runtime:11.0 AS base
 WORKDIR /app
 # Snapshots live in a volume; create it before dropping root so the app user can write to it.
 RUN mkdir -p /data && chown "$APP_UID" /data
@@ -13,7 +13,7 @@ EXPOSE 6379
 EXPOSE 9090
 
 # Build stage. Project files are copied first so `dotnet restore` is cached until they change.
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["Directory.Build.props", "./"]

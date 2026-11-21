@@ -51,6 +51,9 @@
 
 ### Changed
 
+- **.NET 11.** All projects target `net11.0`; Docker images use the 11.0 runtime and SDK, CI
+  uses the 11.0 SDK, and `Microsoft.Extensions.*` packages are on 11.0. The sample drops its
+  `Microsoft.OpenApi` 2.x pin, because `Microsoft.AspNetCore.OpenApi` 11 brings in the fixed 3.x line.
 - **Binary safety.** The server now keeps keys and values as byte strings (one `char` per
   byte, decoded as Latin-1) instead of decoding them as UTF-8. Any payload, including invalid
   UTF-8, round-trips exactly; `STRLEN` and `HSTRLEN` count bytes; members sort byte by byte.

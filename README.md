@@ -38,7 +38,7 @@ production replacement for Redis. See [Limitations](#limitations).
 
 ## Quick start
 
-**Prerequisites:** the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+**Prerequisites:** the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0).
 Docker is optional.
 
 ```bash
