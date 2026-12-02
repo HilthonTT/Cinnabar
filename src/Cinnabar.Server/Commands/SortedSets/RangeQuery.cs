@@ -65,7 +65,8 @@ internal sealed record RangeQuery(
     /// <summary>Runs the query and formats the reply.</summary>
     public Reply Execute(Keyspace keyspace)
     {
-        if (Limit is not null && By == RangeBy.Rank)
+        // Like Redis, only a LIMIT that actually limits is rejected for rank ranges.
+        if (Limit is { } limit && limit != (0, -1) && By == RangeBy.Rank)
         {
             throw new StorageException("ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX");
         }

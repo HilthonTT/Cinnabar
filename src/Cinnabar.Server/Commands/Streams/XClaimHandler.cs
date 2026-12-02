@@ -49,10 +49,13 @@ internal sealed class XClaimHandler(Keyspace keyspace) : ICommandHandler
                     options = options with { IdleMilliseconds = Math.Max(Arguments.ParseLong(command[++index]), 0) };
                     break;
                 case "TIME" when hasValue:
-                    options = options with { TimeMilliseconds = Math.Max(Arguments.ParseLong(command[++index]), 0) };
+                    // A negative time is kept: the keyspace replaces it with "now", like Redis.
+                    options = options with { TimeMilliseconds = Arguments.ParseLong(command[++index]) };
                     break;
                 case "RETRYCOUNT" when hasValue:
-                    options = options with { RetryCount = Math.Max(Arguments.ParseLong(command[++index]), 0) };
+                    // Like Redis, a negative count is ignored: the delivery count is then bumped as usual.
+                    long retries = Arguments.ParseLong(command[++index]);
+                    options = options with { RetryCount = retries >= 0 ? retries : null };
                     break;
                 case "LASTID" when hasValue:
                     options = options with { LastId = StreamClaims.ParseId(command[++index]) };

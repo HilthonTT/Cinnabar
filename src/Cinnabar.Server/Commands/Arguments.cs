@@ -63,6 +63,13 @@ internal static class Arguments
             throw new StorageException("ERR timeout is negative");
         }
 
+        // Like Redis, a timeout whose milliseconds don't fit a 64-bit integer is an error rather
+        // than "forever".
+        if (seconds * 1000 >= long.MaxValue)
+        {
+            throw new StorageException("ERR timeout is out of range");
+        }
+
         // 0 means "block forever". Like Redis, the timeout is whole milliseconds, so a positive
         // timeout under 1 ms also means forever.
         double ms = Math.Floor(seconds * 1000);
@@ -72,7 +79,11 @@ internal static class Arguments
     /// <summary>Parses a blocking timeout in milliseconds (XREAD BLOCK, WAIT).</summary>
     public static TimeSpan? ParseTimeoutMilliseconds(string text)
     {
-        long ms = ParseLong(text);
+        if (!IntegerText.TryParse(text, out long ms))
+        {
+            throw new StorageException("ERR timeout is not an integer or out of range");
+        }
+
         if (ms < 0)
         {
             throw new StorageException("ERR timeout is negative");

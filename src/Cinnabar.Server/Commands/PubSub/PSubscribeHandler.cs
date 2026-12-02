@@ -13,9 +13,22 @@ internal sealed class PSubscribeHandler(PubSubBroker broker) : ICommandHandler
 {
     public ValueTask<Reply> ExecuteAsync(Command command, ClientSession session, CancellationToken cancellationToken)
     {
-        var replies = command.Arguments
-            .Select(pattern => SubscribeHandler.PushReply("psubscribe", pattern, broker.PatternSubscribe(session, pattern)))
-            .ToList();
+        // Outside EXEC each confirmation is queued on the session's push stream while the
+        // broker lock is held, so a message published right after the subscription cannot
+        // overtake it.
+        bool direct = !session.IsExecuting && session.CanPush;
+        var replies = new List<Reply>();
+        foreach (string pattern in command.Arguments)
+        {
+            broker.PatternSubscribe(session, pattern, count =>
+            {
+                Reply reply = SubscribeHandler.PushReply("psubscribe", pattern, count);
+                if (!direct || !session.TryPushReply(reply.Bytes))
+                {
+                    replies.Add(reply);
+                }
+            });
+        }
 
         return ValueTask.FromResult(Reply.Sequence(replies));
     }

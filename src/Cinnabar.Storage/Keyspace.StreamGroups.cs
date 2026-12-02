@@ -414,6 +414,12 @@ public sealed partial class Keyspace
         }
 
         StreamConsumerGroup.PendingEntry claimed = consumerGroup.Assign(id, consumer, deliveryTime);
+        if (!pending)
+        {
+            // FORCE created the entry: like Redis, a new pending entry starts as delivered once.
+            claimed.DeliveryCount = 1;
+        }
+
         if (options.RetryCount is { } retries)
         {
             claimed.DeliveryCount = retries;

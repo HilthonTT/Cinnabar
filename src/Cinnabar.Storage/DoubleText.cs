@@ -58,6 +58,51 @@ public static class DoubleText
     }
 
     /// <summary>
+    /// Adds <paramref name="delta"/> to <paramref name="current"/> and formats the sum the way
+    /// Redis's <c>INCRBYFLOAT</c> and <c>HINCRBYFLOAT</c> do: in fixed notation (never with an
+    /// exponent), with at most 17 decimals and no trailing zeros. Redis adds in
+    /// <c>long double</c>, which hides binary rounding noise (<c>0.1 + 0.2</c> gives <c>0.3</c>);
+    /// adding the operands' shortest decimal forms as <see cref="decimal"/> does the same.
+    /// </summary>
+    /// <param name="current">The stored value.</param>
+    /// <param name="delta">The increment.</param>
+    /// <param name="sum">The sum as a double, for range checks; the caller rejects a non-finite sum.</param>
+    public static string FormatSum(double current, double delta, double sum)
+    {
+        if (TryToDecimal(current, out decimal a) && TryToDecimal(delta, out decimal b))
+        {
+            try
+            {
+                decimal exact = decimal.Round(a + b, 17, MidpointRounding.AwayFromZero);
+                return TrimFraction(exact.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (OverflowException)
+            {
+                // Fall through to the double sum.
+            }
+        }
+
+        return TrimFraction(sum.ToString("F17", CultureInfo.InvariantCulture));
+    }
+
+    private static bool TryToDecimal(double value, out decimal result) =>
+        decimal.TryParse(
+            value.ToString("R", CultureInfo.InvariantCulture),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out result);
+
+    private static string TrimFraction(string text)
+    {
+        if (text.Contains('.'))
+        {
+            text = text.TrimEnd('0').TrimEnd('.');
+        }
+
+        return text is "-0" ? "0" : text;
+    }
+
+    /// <summary>
     /// Formats with the shortest text that round-trips: <c>1</c>, <c>1.5</c>, <c>1e+20</c>,
     /// <c>inf</c>, <c>-inf</c>.
     /// </summary>

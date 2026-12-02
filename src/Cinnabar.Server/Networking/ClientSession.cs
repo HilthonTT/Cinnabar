@@ -175,7 +175,20 @@ internal sealed class ClientSession : IAsyncDisposable
     /// published to it; once more than <see cref="MaxPendingPushBytes"/> are waiting, the
     /// session is closed instead.
     /// </remarks>
-    public bool TryPush(byte[] payload)
+    public bool TryPush(byte[] payload) => TryEnqueuePush(payload, isReply: false);
+
+    /// <summary>
+    /// Queues a command reply on the push stream, in order with pushes. SUBSCRIBE uses this
+    /// for its confirmations, so that a message published right after the subscription took
+    /// effect cannot reach the client before the confirmation.
+    /// </summary>
+    /// <returns><see langword="false"/> if the session has no socket or is closed.</returns>
+    public bool TryPushReply(ReadOnlyMemory<byte> reply) => TryEnqueuePush(reply, isReply: true);
+
+    /// <summary>Whether this session writes to a socket, so it can use <see cref="TryPushReply"/>.</summary>
+    public bool CanPush => _socket is not null && Volatile.Read(ref _disposed) == 0;
+
+    private bool TryEnqueuePush(ReadOnlyMemory<byte> payload, bool isReply)
     {
         if (_socket is null || Volatile.Read(ref _disposed) != 0)
         {
@@ -197,7 +210,7 @@ internal sealed class ClientSession : IAsyncDisposable
                 _pushLoop = Task.Run(() => PushLoopAsync(_pushChannel.Reader));
             }
 
-            if (_pushChannel.Writer.TryWrite(new Outgoing(payload, Sent: null)))
+            if (_pushChannel.Writer.TryWrite(new Outgoing(payload, Sent: null, IsReply: isReply)))
             {
                 return true;
             }
@@ -267,7 +280,7 @@ internal sealed class ClientSession : IAsyncDisposable
             {
                 // A push that was queued before the last UNSUBSCRIBE took effect would be read
                 // as a command reply by a client that has left subscribed mode.
-                if (item.Sent is null && !InSubscribedMode)
+                if (item.Sent is null && !item.IsReply && !InSubscribedMode)
                 {
                     Interlocked.Add(ref _pendingPushBytes, -item.Payload.Length);
                     continue;
@@ -298,15 +311,28 @@ internal sealed class ClientSession : IAsyncDisposable
         }
         finally
         {
+            // Nothing writes this session's output any more: stop accepting writes and close
+            // the session, or a reply queued later would wait for a loop that is gone.
+            lock (_pushLock)
+            {
+                _pushChannel?.Writer.TryComplete();
+            }
+
+            Close();
             while (reader.TryRead(out Outgoing left))
             {
+                if (left.Sent is null)
+                {
+                    Interlocked.Add(ref _pendingPushBytes, -left.Payload.Length);
+                }
+
                 left.Sent?.TrySetCanceled();
             }
         }
     }
 
     /// <summary>A queued write: a pub/sub push, or a command reply whose writer awaits <paramref name="Sent"/>.</summary>
-    private readonly record struct Outgoing(ReadOnlyMemory<byte> Payload, TaskCompletionSource? Sent);
+    private readonly record struct Outgoing(ReadOnlyMemory<byte> Payload, TaskCompletionSource? Sent, bool IsReply = false);
 
     /// <summary>Writes bytes to the socket. Safe to call from several threads.</summary>
     public async ValueTask SendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)

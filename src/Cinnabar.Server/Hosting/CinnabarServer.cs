@@ -27,6 +27,7 @@ public sealed class CinnabarServer : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly ILogger<CinnabarServer> _logger;
     private MetricServer? _metricServer;
+    private bool _metricsStopped;
     private bool _started;
     private bool _loaded;
     private bool _stopped;
@@ -184,6 +185,7 @@ public sealed class CinnabarServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
+        Volatile.Write(ref _metricsStopped, true);
         _services.GetRequiredService<Keyspace>().Dispose();
         await _services.DisposeAsync();
     }
@@ -198,8 +200,15 @@ public sealed class CinnabarServer : IAsyncDisposable
 
         Keyspace keyspace = Keyspace;
         ServerMetrics metrics = _services.GetRequiredService<ServerMetrics>();
+        // The registry is process-wide and has no way to remove a callback: once this server
+        // is stopped, the callback must not touch its (disposed) keyspace.
         Metrics.DefaultRegistry.AddBeforeCollectCallback(() =>
         {
+            if (Volatile.Read(ref _metricsStopped))
+            {
+                return;
+            }
+
             metrics.Keys.Set(keyspace.Count);
             metrics.MemoryUsed.Set(keyspace.MemoryUsage);
         });

@@ -211,7 +211,7 @@ public sealed partial class Keyspace
                 throw new StorageException("ERR increment would produce NaN or Infinity");
             }
 
-            string formatted = DoubleText.Format(result);
+            string formatted = DoubleText.FormatSum(current, delta, result);
             hash[field] = formatted;
             CommitHash(key, hash, created);
             return formatted;

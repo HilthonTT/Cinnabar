@@ -189,4 +189,45 @@ public sealed class PubSubTests : IAsyncLifetime
         (await connection.CommandAsync("PING")).AsString().Should().Be("PONG");
         (await connection.CommandAsync("GET", "x")).IsNull.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task Subscribe_ConfirmationArrivesBeforeMessagesPublishedConcurrently()
+    {
+        using var stop = new CancellationTokenSource();
+        Task publisher = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await Client.PublishAsync("busy", "m");
+            }
+        });
+
+        try
+        {
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                await using RawConnection connection = await RawConnection.ConnectAsync(_server.Port);
+                await connection.SendAsync("SUBSCRIBE", "busy");
+
+                RespValue first = await connection.ReadAsync();
+                first.AsStringList()[0].Should().Be("subscribe", "the confirmation must precede any message");
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await publisher;
+        }
+    }
+
+    [Fact]
+    public async Task InlineCommand_EndingInBareLf_IsAnswered()
+    {
+        await using RawConnection connection = await RawConnection.ConnectAsync(_server.Port);
+
+        await connection.WriteAsync("SET greeting \"hello world\"\nGET greeting\n");
+
+        (await connection.ReadAsync()).AsString().Should().Be("OK");
+        (await connection.ReadAsync()).AsString().Should().Be("hello world");
+    }
 }

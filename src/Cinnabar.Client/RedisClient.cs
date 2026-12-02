@@ -168,7 +168,7 @@ public sealed partial class RedisClient : IAsyncDisposable
 
     /// <summary><c>SET key value PX ms</c>: stores a value that expires after <paramref name="expiry"/>.</summary>
     public Task SetAsync(string key, string value, TimeSpan expiry, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(["SET", key, value, "PX", Format(Math.Max((long)expiry.TotalMilliseconds, 1))], cancellationToken);
+        ExecuteAsync(["SET", key, value, "PX", Format(PositiveMilliseconds(expiry))], cancellationToken);
 
     /// <summary>
     /// <c>SET key value NX [PX ms]</c>: stores the value only if the key does not exist.
@@ -177,7 +177,7 @@ public sealed partial class RedisClient : IAsyncDisposable
     public async Task<bool> SetIfNotExistsAsync(string key, string value, TimeSpan? expiry = null, CancellationToken cancellationToken = default)
     {
         string[] command = expiry is { } ttl
-            ? ["SET", key, value, "NX", "PX", Format(Math.Max((long)ttl.TotalMilliseconds, 1))]
+            ? ["SET", key, value, "NX", "PX", Format(PositiveMilliseconds(ttl))]
             : ["SET", key, value, "NX"];
         return !(await ExecuteAsync(command, cancellationToken).ConfigureAwait(false)).IsNull;
     }
@@ -535,7 +535,15 @@ public sealed partial class RedisClient : IAsyncDisposable
             // Don't hand a connection with live watches back to the pool.
             if (connection.IsHealthy)
             {
-                await connection.ExecuteAsync(["UNWATCH"], CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    await connection.ExecuteAsync(["UNWATCH"], CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Keep the caller's original exception; a failed UNWATCH leaves the
+                    // connection faulted, so the pool discards it anyway.
+                }
             }
 
             throw;

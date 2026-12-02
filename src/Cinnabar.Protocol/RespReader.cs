@@ -240,16 +240,138 @@ public static class RespReader
     private static bool TryReadInline(ref SequenceReader<byte> reader, RespReaderOptions options, out RespValue? value)
     {
         value = null;
-        if (!TryReadLine(ref reader, options, out ReadOnlySequence<byte> line))
+
+        // Like Redis, an inline command ends at LF; a CR before it is optional (netcat and
+        // telnet on Unix send a bare LF).
+        if (!reader.TryReadTo(out ReadOnlySequence<byte> line, (byte)'\n', advancePastDelimiter: true))
         {
+            if (reader.Remaining > options.MaxLineLength + 1)
+            {
+                throw new RespProtocolException($"Line exceeds the limit of {options.MaxLineLength} bytes.");
+            }
+
             return false;
         }
 
-        // Split on ASCII whitespace only: with a byte-exact encoding, chars such as U+00A0 are
-        // bytes inside a multi-byte UTF-8 sequence, not separators.
-        string[] parts = Decode(line, options).Split(InlineSeparators, StringSplitOptions.RemoveEmptyEntries);
-        value = RespValue.Array(Array.ConvertAll(parts, RespValue.BulkString));
+        if (line.Length > 0 && line.Slice(line.Length - 1).FirstSpan[0] == (byte)'\r')
+        {
+            line = line.Slice(0, line.Length - 1);
+        }
+
+        if (line.Length > options.MaxLineLength)
+        {
+            throw new RespProtocolException($"Line exceeds the limit of {options.MaxLineLength} bytes.");
+        }
+
+        List<string> parts = SplitInlineArguments(Decode(line, options));
+        value = RespValue.Array(parts.ConvertAll(RespValue.BulkString).ToArray());
         return true;
+    }
+
+    private static bool IsInlineSeparator(char c) => Array.IndexOf(InlineSeparators, c) >= 0;
+
+    /// <summary>
+    /// Splits an inline command the way Redis's <c>sdssplitargs</c> does. Arguments are
+    /// separated by ASCII whitespace and may be wrapped in quotes. Double quotes support the
+    /// \n, \r, \t, \b, \a and \xHH escapes, and a backslash before any other char keeps it.
+    /// Single quotes support only \'. Only ASCII whitespace separates: with a byte-exact
+    /// encoding, chars such as U+00A0 are bytes inside a multi-byte UTF-8 sequence.
+    /// </summary>
+    private static List<string> SplitInlineArguments(string line)
+    {
+        var args = new List<string>();
+        var current = new StringBuilder();
+        int i = 0;
+        while (true)
+        {
+            while (i < line.Length && IsInlineSeparator(line[i]))
+            {
+                i++;
+            }
+
+            if (i >= line.Length)
+            {
+                return args;
+            }
+
+            current.Clear();
+            char quote = '\0';
+            while (true)
+            {
+                if (quote == '\0')
+                {
+                    if (i >= line.Length || IsInlineSeparator(line[i]))
+                    {
+                        break;
+                    }
+
+                    if (line[i] is '"' or '\'')
+                    {
+                        quote = line[i];
+                    }
+                    else
+                    {
+                        current.Append(line[i]);
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (i >= line.Length)
+                {
+                    throw new RespProtocolException("unbalanced quotes in request");
+                }
+
+                char c = line[i];
+                if (c == quote)
+                {
+                    // A closing quote must be followed by whitespace or the end of the line.
+                    if (i + 1 < line.Length && !IsInlineSeparator(line[i + 1]))
+                    {
+                        throw new RespProtocolException("unbalanced quotes in request");
+                    }
+
+                    i++;
+                    break;
+                }
+
+                if (quote == '"' && c == '\\' && i + 3 < line.Length && line[i + 1] == 'x'
+                    && char.IsAsciiHexDigit(line[i + 2]) && char.IsAsciiHexDigit(line[i + 3]))
+                {
+                    current.Append((char)Convert.ToByte(line.Substring(i + 2, 2), 16));
+                    i += 4;
+                    continue;
+                }
+
+                if (quote == '"' && c == '\\' && i + 1 < line.Length)
+                {
+                    i++;
+                    current.Append(line[i] switch
+                    {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'b' => '\b',
+                        'a' => '\a',
+                        char other => other,
+                    });
+                }
+                else if (quote == '\'' && c == '\\' && i + 1 < line.Length && line[i + 1] == '\'')
+                {
+                    i++;
+                    current.Append('\'');
+                }
+                else
+                {
+                    current.Append(c);
+                }
+
+                i++;
+            }
+
+            args.Add(current.ToString());
+        }
     }
 
     private static bool TryReadNumberLine(ref SequenceReader<byte> reader, RespReaderOptions options, out long number)

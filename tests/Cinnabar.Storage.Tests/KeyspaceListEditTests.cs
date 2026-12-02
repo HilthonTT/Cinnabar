@@ -132,14 +132,15 @@ public class KeyspaceListEditTests : KeyspaceTestBase
     }
 
     [Fact]
-    public void Trim_that_keeps_everything_reports_no_change()
+    public void Trim_that_keeps_everything_reports_no_change_but_still_signals_watchers()
     {
         List("l", "a", "b");
         long version = Keyspace.Watch("l");
 
         Keyspace.ListTrim("l", 0, -1).Should().BeFalse();
 
-        Keyspace.IsUnchanged("l", version).Should().BeTrue();
+        // Redis's LTRIM calls signalModifiedKey whenever the list exists.
+        Keyspace.IsUnchanged("l", version).Should().BeFalse();
     }
 
     [Fact]

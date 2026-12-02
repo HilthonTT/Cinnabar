@@ -193,7 +193,10 @@ public sealed partial class Keyspace
             }
 
             bool changed = removeFromHead + removeFromTail > 0;
-            RemoveIfEmptyOrTouch(key, list.Count, changed);
+
+            // Like Redis, LTRIM on an existing list counts as a change for WATCH even when it
+            // removes nothing.
+            RemoveIfEmptyOrTouch(key, list.Count, changed: true);
             return changed;
         }
     }

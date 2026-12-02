@@ -1,5 +1,6 @@
 using Cinnabar.Server.Commands;
 using Cinnabar.Server.Tests.Infrastructure;
+using Cinnabar.Storage;
 
 namespace Cinnabar.Server.Tests.Commands;
 
@@ -47,8 +48,23 @@ public sealed class RegressionCommandTests : DispatcherTestBase
     public void Timeouts_beyond_the_timer_limit_block_forever()
     {
         Arguments.ParseTimeoutSeconds("5000000").Should().BeNull();
-        Arguments.ParseTimeoutSeconds("1e20").Should().BeNull();
         Arguments.ParseTimeoutMilliseconds("5000000000").Should().BeNull();
+    }
+
+    [Fact]
+    public void Timeouts_whose_milliseconds_overflow_are_rejected_like_redis()
+    {
+        Action act = () => Arguments.ParseTimeoutSeconds("1e20");
+
+        act.Should().Throw<StorageException>().WithMessage("ERR timeout is out of range");
+    }
+
+    [Fact]
+    public void Non_integer_millisecond_timeouts_name_the_timeout()
+    {
+        Action act = () => Arguments.ParseTimeoutMilliseconds("abc");
+
+        act.Should().Throw<StorageException>().WithMessage("ERR timeout is not an integer or out of range");
     }
 
     [Fact]

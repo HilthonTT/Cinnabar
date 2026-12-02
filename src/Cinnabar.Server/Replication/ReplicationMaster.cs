@@ -85,6 +85,7 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
 
     private async Task FullSyncAsync(ClientSession session, CancellationToken cancellationToken)
     {
+        ConnectedReplica? previous = null;
         (IReadOnlyList<KeySnapshot> keys, long offset, ConnectedReplica replica) = await Barrier.RunExclusiveAsync(
             () =>
             {
@@ -94,10 +95,7 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
 
                     // A second PSYNC on the same connection: stop the old stream, or two send
                     // loops would interleave on one socket.
-                    if (_replicas.TryGetValue(session.Id, out ConnectedReplica? previous))
-                    {
-                        previous.Stop();
-                    }
+                    _replicas.TryGetValue(session.Id, out previous);
 
                     _replicas[session.Id] = newReplica;
                     return (keyspace.Snapshot(), _offset, newReplica);
@@ -107,6 +105,13 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
 
         session.IsReplica = true;
         metrics.ConnectedReplicas.Set(_replicas.Count);
+
+        // A second PSYNC on the same connection: the old stream must be fully stopped before
+        // the new one starts, or its backlog would land inside or after the new snapshot.
+        if (previous is not null)
+        {
+            await previous.StopAsync();
+        }
 
         byte[] rdb = RdbWriter.Write(keys, out RdbWriteResult result);
         if (result.SkippedKeys > 0)
@@ -148,7 +153,7 @@ internal sealed class ReplicationMaster(Keyspace keyspace, ServerMetrics metrics
     {
         if (_replicas.TryRemove(session.Id, out ConnectedReplica? replica))
         {
-            replica.Stop();
+            _ = replica.StopAsync(); // Disconnected: nothing to wait for.
             metrics.ConnectedReplicas.Set(_replicas.Count);
             logger.LogInformation("Replica {SessionId} disconnected.", session.Id);
         }

@@ -13,9 +13,22 @@ internal sealed class SubscribeHandler(PubSubBroker broker) : ICommandHandler
 {
     public ValueTask<Reply> ExecuteAsync(Command command, ClientSession session, CancellationToken cancellationToken)
     {
-        var replies = command.Arguments
-            .Select(channel => PushReply("subscribe", channel, broker.Subscribe(session, channel)))
-            .ToList();
+        // Outside EXEC each confirmation is queued on the session's push stream while the
+        // broker lock is held, so a message published right after the subscription cannot
+        // overtake it.
+        bool direct = !session.IsExecuting && session.CanPush;
+        var replies = new List<Reply>();
+        foreach (string channel in command.Arguments)
+        {
+            broker.Subscribe(session, channel, count =>
+            {
+                Reply reply = PushReply("subscribe", channel, count);
+                if (!direct || !session.TryPushReply(reply.Bytes))
+                {
+                    replies.Add(reply);
+                }
+            });
+        }
 
         return ValueTask.FromResult(Reply.Sequence(replies));
     }

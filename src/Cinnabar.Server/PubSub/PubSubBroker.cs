@@ -22,12 +22,17 @@ internal sealed class PubSubBroker
 
     /// <summary>Subscribes <paramref name="session"/> to <paramref name="channel"/>.</summary>
     /// <returns>How many channels and patterns the session is now subscribed to.</returns>
-    public int Subscribe(ClientSession session, string channel)
+    /// <remarks>
+    /// <paramref name="onSubscribed"/> runs under the broker lock, so no message published
+    /// to the channel can be queued for the session before what it queues.
+    /// </remarks>
+    public int Subscribe(ClientSession session, string channel, Action<int>? onSubscribed = null)
     {
         lock (_lock)
         {
             Add(_channels, channel, session);
             session.Channels.Add(channel);
+            onSubscribed?.Invoke(session.SubscriptionCount);
             return session.SubscriptionCount;
         }
     }
@@ -63,12 +68,13 @@ internal sealed class PubSubBroker
 
     /// <summary>Subscribes <paramref name="session"/> to every channel matching <paramref name="pattern"/>.</summary>
     /// <returns>How many channels and patterns the session is now subscribed to.</returns>
-    public int PatternSubscribe(ClientSession session, string pattern)
+    public int PatternSubscribe(ClientSession session, string pattern, Action<int>? onSubscribed = null)
     {
         lock (_lock)
         {
             Add(_patterns, pattern, session);
             session.Patterns.Add(pattern);
+            onSubscribed?.Invoke(session.SubscriptionCount);
             return session.SubscriptionCount;
         }
     }
@@ -109,31 +115,32 @@ internal sealed class PubSubBroker
     /// <returns>The number of deliveries (a session can receive a message more than once).</returns>
     public int Publish(string channel, string message)
     {
-        ClientSession[] subscribers;
-        var patternMatches = new List<(string Pattern, ClientSession[] Sessions)>();
+        // Pushes are queued under the lock (TryPush never blocks), so a message cannot be
+        // queued for a session after its UNSUBSCRIBE took effect, nor before the confirmation
+        // of a SUBSCRIBE that it raced with.
+        int delivered = 0;
         lock (_lock)
         {
-            subscribers = _channels.TryGetValue(channel, out HashSet<ClientSession>? set) ? [.. set] : [];
+            if (_channels.TryGetValue(channel, out HashSet<ClientSession>? subscribers) && subscribers.Count > 0)
+            {
+                byte[] payload = RespEncoder.BulkStringArray(["message", channel, message], ByteString.Encoding);
+                foreach (ClientSession subscriber in subscribers)
+                {
+                    delivered += subscriber.TryPush(payload) ? 1 : 0;
+                }
+            }
+
             foreach ((string pattern, HashSet<ClientSession> sessions) in _patterns)
             {
                 if (KeyPattern.IsMatch(pattern, channel))
                 {
-                    patternMatches.Add((pattern, [.. sessions]));
+                    byte[] payload = RespEncoder.BulkStringArray(["pmessage", pattern, channel, message], ByteString.Encoding);
+                    foreach (ClientSession subscriber in sessions)
+                    {
+                        delivered += subscriber.TryPush(payload) ? 1 : 0;
+                    }
                 }
             }
-        }
-
-        int delivered = 0;
-        if (subscribers.Length > 0)
-        {
-            byte[] payload = RespEncoder.BulkStringArray(["message", channel, message], ByteString.Encoding);
-            delivered += subscribers.Count(subscriber => subscriber.TryPush(payload));
-        }
-
-        foreach ((string pattern, ClientSession[] sessions) in patternMatches)
-        {
-            byte[] payload = RespEncoder.BulkStringArray(["pmessage", pattern, channel, message], ByteString.Encoding);
-            delivered += sessions.Count(subscriber => subscriber.TryPush(payload));
         }
 
         return delivered;

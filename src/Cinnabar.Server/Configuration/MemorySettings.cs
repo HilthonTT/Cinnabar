@@ -42,6 +42,17 @@ public sealed class MemorySettings
     /// <exception cref="ArgumentException">A value is invalid.</exception>
     public void Validate()
     {
+        // A JSON config can set these to null; report that as a bad setting, not a crash.
+        if (MaxMemory is null)
+        {
+            throw new ArgumentException("Invalid maxmemory: a size is required.");
+        }
+
+        if (MaxMemoryPolicy is null)
+        {
+            throw new ArgumentException("Invalid maxmemory policy: a policy name is required.");
+        }
+
         _ = MaxMemoryBytes;
         _ = Policy;
         if (MaxMemorySamples < 1)

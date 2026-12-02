@@ -28,6 +28,7 @@ internal sealed class ConnectedReplica(ClientSession session, long startOffset, 
     // starting at the snapshot offset would let WAIT count a replica that is still loading.
     private long _ackOffset;
     private Task? _sendLoop;
+    private volatile bool _stopped;
 
     /// <summary>The replica's connection.</summary>
     public ClientSession Session { get; } = session;
@@ -76,8 +77,17 @@ internal sealed class ConnectedReplica(ClientSession session, long startOffset, 
     /// <summary>Starts sending queued commands. Call after the snapshot has been sent.</summary>
     public void Start() => _sendLoop ??= Task.Run(SendLoopAsync);
 
-    /// <summary>Stops sending.</summary>
-    public void Stop() => _queue.Writer.TryComplete();
+    /// <summary>
+    /// Stops sending, dropping whatever is still queued, and completes once the send loop has
+    /// finished its current write. Commands are written whole, so the stream stays framed and
+    /// another stream (a new full sync) can follow on the same socket.
+    /// </summary>
+    public Task StopAsync()
+    {
+        _stopped = true;
+        _queue.Writer.TryComplete();
+        return _sendLoop ?? Task.CompletedTask;
+    }
 
     private async Task SendLoopAsync()
     {
@@ -85,6 +95,11 @@ internal sealed class ConnectedReplica(ClientSession session, long startOffset, 
         {
             await foreach (byte[] payload in _queue.Reader.ReadAllAsync(Session.Closed))
             {
+                if (_stopped)
+                {
+                    break;
+                }
+
                 await Session.SendAsync(payload, Session.Closed);
                 Interlocked.Add(ref _pendingBytes, -payload.Length);
             }

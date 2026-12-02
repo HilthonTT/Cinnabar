@@ -24,10 +24,21 @@ internal sealed class LPosHandler(Keyspace keyspace) : ICommandHandler
             }
 
             string option = command[i];
+            if (!Arguments.Is(option, "RANK") && !Arguments.Is(option, "COUNT") && !Arguments.Is(option, "MAXLEN"))
+            {
+                throw new StorageException(Arguments.SyntaxError);
+            }
+
             long value = Arguments.ParseLong(command[i + 1]);
             if (Arguments.Is(option, "RANK"))
             {
-                if (value is 0 or long.MinValue)
+                if (value == long.MinValue)
+                {
+                    throw new StorageException(
+                        "ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807");
+                }
+
+                if (value == 0)
                 {
                     throw new StorageException(
                         "ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list");

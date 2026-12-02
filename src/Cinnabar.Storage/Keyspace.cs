@@ -254,6 +254,40 @@ public sealed partial class Keyspace : IDisposable
         SetCondition condition = SetCondition.Always) =>
         SetStringCore(key, value, expiresAtUnixMilliseconds, keepTtl, condition);
 
+    /// <summary>
+    /// <c>SET ... GET</c>: like <see cref="SetStringExpiringAt"/>, and returns the previous
+    /// string value (<see langword="null"/> if the key was missing), read atomically with the
+    /// write. An expiry at or before now deletes the key instead of writing it.
+    /// </summary>
+    /// <param name="written">Whether the write (or delete) happened; <see langword="false"/> if <paramref name="condition"/> prevented it.</param>
+    /// <exception cref="WrongTypeException">The key holds a value that is not a string; nothing is written.</exception>
+    public string? SetStringAndGetPrevious(
+        string key,
+        string value,
+        long? expiresAtUnixMilliseconds,
+        bool keepTtl,
+        SetCondition condition,
+        out bool written)
+    {
+        lock (StripeFor(key))
+        {
+            Entry? existing = GetLive(key);
+            if (existing is not null && existing.Value is not string)
+            {
+                throw new WrongTypeException();
+            }
+
+            string? previous = (string?)existing?.Value;
+            written = SetStringCore(key, value, expiresAtUnixMilliseconds, keepTtl, condition);
+            if (written && expiresAtUnixMilliseconds is { } at && at <= NowMs)
+            {
+                Delete(key);
+            }
+
+            return previous;
+        }
+    }
+
     private bool SetStringCore(string key, string value, long? expiresAtMs, bool keepTtl, SetCondition condition)
     {
         lock (StripeFor(key))
@@ -358,7 +392,7 @@ public sealed partial class Keyspace : IDisposable
                 throw new StorageException("ERR increment would produce NaN or Infinity");
             }
 
-            string formatted = DoubleText.Format(result);
+            string formatted = DoubleText.FormatSum(current, delta, result);
             if (entry is null)
             {
                 Store(key, formatted, NoExpiry);

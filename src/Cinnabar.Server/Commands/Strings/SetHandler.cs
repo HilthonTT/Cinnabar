@@ -4,14 +4,14 @@ using Cinnabar.Storage;
 namespace Cinnabar.Server.Commands.Strings;
 
 /// <summary>
-/// <c>SET key value [NX | XX] [EX seconds | PX milliseconds | EXAT unix-seconds | PXAT unix-milliseconds | KEEPTTL]</c>
+/// <c>SET key value [NX | XX] [GET] [EX seconds | PX milliseconds | EXAT unix-seconds | PXAT unix-milliseconds | KEEPTTL]</c>
 /// </summary>
 /// <remarks>
-/// Replies OK, or nil when NX/XX prevented the write. SET replaces a value of any type.
+/// Replies OK, or nil when NX/XX prevented the write; with GET, the previous value (or nil) instead. SET replaces a value of any type.
 /// Expiries are replicated as absolute <c>PXAT</c> times so replicas expire keys at the same moment.
 /// </remarks>
 [Command("SET", MinArgs = 2, Flags = CommandFlags.Write, Group = "string",
-    Syntax = "key value [NX | XX] [EX seconds | PX milliseconds | EXAT unix-time-seconds | PXAT unix-time-milliseconds | KEEPTTL]")]
+    Syntax = "key value [NX | XX] [GET] [EX seconds | PX milliseconds | EXAT unix-time-seconds | PXAT unix-time-milliseconds | KEEPTTL]")]
 internal sealed class SetHandler(Keyspace keyspace, TimeProvider timeProvider) : ICommandHandler
 {
     private const string InvalidExpireTime = "ERR invalid expire time in 'set' command";
@@ -26,6 +26,8 @@ internal sealed class SetHandler(Keyspace keyspace, TimeProvider timeProvider) :
         SetCondition condition = SetCondition.Always;
         long? expiresAtMs = null;
         bool keepTtl = false;
+        bool get = false;
+        string? expireOption = null;
         long nowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
 
         for (int i = 2; i < command.Count; i++)
@@ -33,22 +35,30 @@ internal sealed class SetHandler(Keyspace keyspace, TimeProvider timeProvider) :
             string option = command[i];
             bool hasValue = i + 1 < command.Count;
 
-            if (Arguments.Is(option, "NX") && condition == SetCondition.Always)
+            // Like Redis, an option may be repeated (the last one wins); only conflicting
+            // options are a syntax error.
+            if (Arguments.Is(option, "NX") && condition != SetCondition.IfExists)
             {
                 condition = SetCondition.IfNotExists;
             }
-            else if (Arguments.Is(option, "XX") && condition == SetCondition.Always)
+            else if (Arguments.Is(option, "XX") && condition != SetCondition.IfNotExists)
             {
                 condition = SetCondition.IfExists;
             }
-            else if (Arguments.Is(option, "KEEPTTL") && expiresAtMs is null && !keepTtl)
+            else if (Arguments.Is(option, "GET"))
+            {
+                get = true;
+            }
+            else if (Arguments.Is(option, "KEEPTTL") && expireOption is null)
             {
                 keepTtl = true;
             }
-            else if (hasValue && expiresAtMs is null && !keepTtl &&
+            else if (hasValue && !keepTtl &&
                      (Arguments.Is(option, "EX") || Arguments.Is(option, "PX") ||
-                      Arguments.Is(option, "EXAT") || Arguments.Is(option, "PXAT")))
+                      Arguments.Is(option, "EXAT") || Arguments.Is(option, "PXAT")) &&
+                     (expireOption is null || Arguments.Is(option, expireOption)))
             {
+                expireOption = option;
                 long amount = Arguments.ParseLong(command[++i]);
                 if (amount <= 0)
                 {
@@ -76,6 +86,11 @@ internal sealed class SetHandler(Keyspace keyspace, TimeProvider timeProvider) :
             }
         }
 
+        if (get)
+        {
+            return ExecuteWithGet(key, value, expiresAtMs, keepTtl, condition, nowMs);
+        }
+
         if (expiresAtMs is { } at && at <= nowMs)
         {
             // An absolute time in the past: the key is written and immediately gone, like Redis.
@@ -99,5 +114,24 @@ internal sealed class SetHandler(Keyspace keyspace, TimeProvider timeProvider) :
             : keepTtl ? new Command("SET", key, value, "KEEPTTL") : new Command("SET", key, value);
 
         return Reply.Ok.WithPropagation(propagated);
+    }
+
+    /// <summary><c>SET ... GET</c>: replies with the previous value (or nil) instead of OK.</summary>
+    private Reply ExecuteWithGet(string key, string value, long? expiresAtMs, bool keepTtl, SetCondition condition, long nowMs)
+    {
+        string? previous = keyspace.SetStringAndGetPrevious(key, value, expiresAtMs, keepTtl, condition, out bool written);
+        Reply reply = Reply.BulkString(previous);
+        if (!written)
+        {
+            return reply.WithoutPropagation();
+        }
+
+        Command propagated = expiresAtMs is { } absoluteMs
+            ? absoluteMs <= nowMs
+                ? new Command("DEL", key)
+                : new Command("SET", key, value, "PXAT", Arguments.Format(absoluteMs))
+            : keepTtl ? new Command("SET", key, value, "KEEPTTL") : new Command("SET", key, value);
+
+        return reply.WithPropagation(propagated);
     }
 }

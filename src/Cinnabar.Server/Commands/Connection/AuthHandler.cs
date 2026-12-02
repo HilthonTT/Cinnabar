@@ -18,8 +18,21 @@ internal sealed class AuthHandler(ServerSettings settings) : ICommandHandler
         SecuritySettings security = settings.Security;
         if (!security.RequiresAuthentication)
         {
-            return ValueTask.FromResult(Reply.Error(
-                "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"));
+            if (command.Count == 1)
+            {
+                return ValueTask.FromResult(Reply.Error(
+                    "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"));
+            }
+
+            // Like Redis's passwordless default user: any password is accepted for it, so
+            // clients configured with a username still connect.
+            if (ByteString.GetBytes(command[0]).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(security.Username)))
+            {
+                session.IsAuthenticated = true;
+                return ValueTask.FromResult(Reply.Ok);
+            }
+
+            return ValueTask.FromResult(Reply.Error("WRONGPASS invalid username-password pair or user is disabled."));
         }
 
         // Arguments are byte strings; the configured credentials are text.

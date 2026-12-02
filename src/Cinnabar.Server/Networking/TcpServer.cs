@@ -65,6 +65,18 @@ internal sealed class TcpServer(
             catch (SocketException e)
             {
                 logger.LogWarning("Accept failed: {Reason}", e.Message);
+
+                // A persistent failure (out of file descriptors, buffers) would otherwise spin
+                // this loop and flood the log.
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
                 continue;
             }
 

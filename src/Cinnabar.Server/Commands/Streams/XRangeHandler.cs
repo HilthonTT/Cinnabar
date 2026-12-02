@@ -26,7 +26,8 @@ internal sealed class XRangeHandler(Keyspace keyspace) : ICommandHandler
                 return ValueTask.FromResult(Reply.Error(Arguments.SyntaxError));
             }
 
-            count = Arguments.ParseCount(command[4]);
+            // Like Redis, a negative count is treated as 0 (an empty reply), not an error.
+            count = (int)Math.Clamp(Arguments.ParseLong(command[4]), 0, int.MaxValue);
         }
 
         return ValueTask.FromResult(StreamReplies.Entries(keyspace.StreamRange(command[0], start.Value, end.Value, count)));
